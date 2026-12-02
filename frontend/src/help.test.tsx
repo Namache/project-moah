@@ -148,8 +148,10 @@ describe("help pages", () => {
     const exe = "C:\\Users\\me\\AppData\\Local\\Programs\\Project Moah\\resources\\bin\\project-brain-backend.exe";
     const windows = snippetsFor("claude", { install: "windows", command: [exe, "--mcp"] });
     expect(windows.setup[0].text).toBe(`claude mcp add --transport stdio --scope user project-moah -- "${exe}" --mcp --agent claude`);
-    // cmd.exe and Git Bash both read this line; the brief finds the folder from CLAUDE_PROJECT_DIR.
-    expect(JSON.parse(windows.setup[1].text).hooks.SessionStart[0].hooks[0]).toEqual({ type: "command", command: `"${exe}" --mcp --brief`, timeout: 20 });
+    // PowerShell always (with or without Git Bash); the brief finds the folder from CLAUDE_PROJECT_DIR.
+    const claudeHooks = JSON.parse(windows.setup[1].text).hooks;
+    expect(claudeHooks.SessionStart[0].hooks[0]).toEqual({ type: "command", command: `& '${exe}' --mcp --brief`, shell: "powershell", timeout: 20 });
+    expect(claudeHooks.Stop[0].hooks[1]).toEqual({ type: "command", command: `& '${exe}' --mcp --agent claude --hook wait`, shell: "powershell", asyncRewake: true, timeout: 86400 });
     expect(windows.setup[1].label).toContain("%USERPROFILE%\\.claude\\settings.json");
     const toml = snippetsFor("codex", { install: "windows", command: [exe, "--mcp"] }).setup[1].text;
     expect(toml).toContain(`command = ${JSON.stringify(exe)}`);
@@ -165,13 +167,13 @@ describe("help pages", () => {
     const matcher = "mcp__project[-_](moah|brain)__brain_.*";
     const claude = JSON.parse(snippetsFor("claude", launch).setup[1].text).hooks;
     expect(claude.Stop[0].hooks).toEqual([
-      { type: "command", command: `"${exe}" --mcp --agent claude --hook stop --settle`, async: true, timeout: 60 },
-      { type: "command", command: `"${exe}" --mcp --agent claude --hook wait`, asyncRewake: true, timeout: 86400 },
+      { type: "command", command: `& '${exe}' --mcp --agent claude --hook stop --settle`, shell: "powershell", async: true, timeout: 60 },
+      { type: "command", command: `& '${exe}' --mcp --agent claude --hook wait`, shell: "powershell", asyncRewake: true, timeout: 86400 },
     ]);
     expect(claude.UserPromptSubmit[0].hooks).toEqual([
-      { type: "command", command: `"${exe}" --mcp --agent claude --hook prompt --deliver`, asyncRewake: true, timeout: 60 },
+      { type: "command", command: `& '${exe}' --mcp --agent claude --hook prompt --deliver`, shell: "powershell", asyncRewake: true, timeout: 60 },
     ]);
-    expect(claude.PostToolUse).toEqual([{ matcher, hooks: [{ type: "command", command: `"${exe}" --mcp --agent claude --hook tool`, async: true, timeout: 30 }] }]);
+    expect(claude.PostToolUse).toEqual([{ matcher, hooks: [{ type: "command", command: `& '${exe}' --mcp --agent claude --hook tool`, shell: "powershell", async: true, timeout: 30 }] }]);
     // Codex waits for every hook, so none of its hooks is async.
     const codex = JSON.parse(snippetsFor("codex", launch).setup[3].text).hooks;
     expect(Object.keys(codex)).toEqual(["Stop", "UserPromptSubmit", "PostToolUse"]);
