@@ -169,18 +169,36 @@ def _read_json(path: Path) -> dict:
 
 
 def _line(parts: list[str]) -> str:
-    """One shell line. Claude Code and Codex run hooks through a shell and have no "args"
-    field; on Windows that shell is cmd.exe or Git Bash, which both read double quotes."""
+    """One shell line, for Codex's hooks. On Windows Codex runs them in cmd.exe or Git Bash,
+    which both read double quotes."""
     if sys.platform == "win32":
         return " ".join(f'"{part}"' if " " in part else part for part in parts)
     return shlex.join(parts)
 
 
-def _brief_hook(command: list[str]) -> dict:
-    # cmd.exe and Git Bash spell "$VAR" differently, so on Windows the brief reads the folder
-    # itself.
+def _powershell(parts: list[str]) -> str:
+    """One PowerShell line: ``&`` runs the quoted program, single quotes keep every part as is."""
+
+    def quote(part: str) -> str:
+        return part if re.fullmatch(r"[\w./:=@+-]+", part) else "'" + part.replace("'", "''") + "'"
+
+    return "& " + " ".join(["'" + parts[0].replace("'", "''") + "'", *map(quote, parts[1:])])
+
+
+def _claude_command(parts: list[str]) -> dict:
+    """How Claude Code runs one of Moah's hooks. On Windows it uses Git Bash, or PowerShell when
+    Git Bash isn't installed, and a quoted program path followed by arguments is a syntax error
+    in PowerShell. So there the hook always runs in PowerShell, which every Windows has. Not the
+    "args" form: a Claude Code from before it drops "args" and would start Moah's bare program."""
     if sys.platform == "win32":
-        return {"type": "command", "command": _line([*command, "--brief"]), "timeout": 20}
+        return {"type": "command", "command": _powershell(parts), "shell": "powershell"}
+    return {"type": "command", "command": _line(parts)}
+
+
+def _brief_hook(command: list[str]) -> dict:
+    # On Windows the brief reads CLAUDE_PROJECT_DIR itself.
+    if sys.platform == "win32":
+        return {**_claude_command([*command, "--brief"]), "timeout": 20}
     line = f'{_line([*command, "--brief", "--cwd"])} "$CLAUDE_PROJECT_DIR"'
     return {"type": "command", "command": line, "timeout": 20}
 
@@ -198,8 +216,13 @@ def _hook(
     Claude Code runs it: {"async": True} sends the event on without waiting, {"asyncRewake": True}
     runs it in the background and wakes the chat when it exits 2 (Claude Code enforces the
     timeout for asyncRewake, not for async). Codex runs every hook in turn: no mode."""
-    line = _line([*command, "--agent", agent, "--hook", hook, *flags])
-    return {"type": "command", "command": line, **(mode or {}), "timeout": timeout}
+    parts = [*command, "--agent", agent, "--hook", hook, *flags]
+    run = (
+        _claude_command(parts)
+        if agent == "claude"
+        else {"type": "command", "command": _line(parts)}
+    )
+    return {**run, **(mode or {}), "timeout": timeout}
 
 
 def _is_ours(hook: object) -> bool:

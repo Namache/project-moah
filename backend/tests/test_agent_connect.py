@@ -112,14 +112,25 @@ def test_connects_the_hooks_that_catch_questions_asked_in_the_chat(home: Path) -
     assert [len(groups) for groups in codex["hooks"].values()] == [1, 1, 1]
 
 
-def test_windows_brief_hook_is_one_line_that_cmd_and_git_bash_both_run(
+def test_windows_brief_hook_runs_in_powershell_with_or_without_git_bash(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(agent_connect.sys, "platform", "win32")
     hook = agent_connect._brief_hook(LAUNCH["command"])
-    # Claude Code has no "args" field: anything outside "command" is dropped and the bare path,
-    # cut at its first space, fails. The brief reads CLAUDE_PROJECT_DIR itself.
-    assert hook == {"type": "command", "command": f'"{EXE}" --mcp --brief', "timeout": 20}
+    # Without Git Bash, Claude Code runs a hook in PowerShell, which can't run a quoted path
+    # followed by arguments. "shell" makes it PowerShell always, and "&" runs the quoted path.
+    # The brief reads CLAUDE_PROJECT_DIR itself.
+    assert hook == {
+        "type": "command",
+        "command": f"& '{EXE}' --mcp --brief",
+        "shell": "powershell",
+        "timeout": 20,
+    }
+
+
+def test_powershell_line_quotes_spaces_and_apostrophes() -> None:
+    line = agent_connect._powershell(["C:/Users/O'Neil/Project Moah/moah.exe", "--mcp", "a b"])
+    assert line == "& 'C:/Users/O''Neil/Project Moah/moah.exe' --mcp 'a b'"
 
 
 REAL_FLATPAK = {
@@ -194,25 +205,26 @@ def test_claude_hooks_exactly(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_claude_hook_lines_for_windows_and_for_a_path_with_a_space(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def commands(command: list[str]) -> list[str]:
+    def hooks(command: list[str]) -> list[dict]:
         groups = agent_connect._claude_hooks(command)
         return [
-            h["command"]
+            h
             for event in ("Stop", "UserPromptSubmit", "PostToolUse")
             for h in groups[event]["hooks"]
         ]
 
     monkeypatch.setattr(agent_connect.sys, "platform", "win32")
-    assert commands(LAUNCH["command"]) == [
-        f'"{EXE}" --mcp --agent claude --hook stop --settle',
-        f'"{EXE}" --mcp --agent claude --hook wait',
-        f'"{EXE}" --mcp --agent claude --hook prompt --deliver',
-        f'"{EXE}" --mcp --agent claude --hook tool',
+    assert [h["command"] for h in hooks(LAUNCH["command"])] == [
+        f"& '{EXE}' --mcp --agent claude --hook stop --settle",
+        f"& '{EXE}' --mcp --agent claude --hook wait",
+        f"& '{EXE}' --mcp --agent claude --hook prompt --deliver",
+        f"& '{EXE}' --mcp --agent claude --hook tool",
     ]
+    assert {h["shell"] for h in hooks(LAUNCH["command"])} == {"powershell"}
     monkeypatch.setattr(agent_connect.sys, "platform", "linux")
-    assert commands(["/opt/Project Moah/moah-mcp"])[1] == (
-        "'/opt/Project Moah/moah-mcp' --agent claude --hook wait"
-    )
+    linux = hooks(["/opt/Project Moah/moah-mcp"])
+    assert linux[1]["command"] == "'/opt/Project Moah/moah-mcp' --agent claude --hook wait"
+    assert not any("shell" in h for h in linux)
 
 
 def test_codex_hooks_exactly(monkeypatch: pytest.MonkeyPatch) -> None:

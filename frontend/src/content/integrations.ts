@@ -40,6 +40,18 @@ function shell(parts: string[], windows: boolean): string {
   return parts.map((p) => (/^[\w./:=@%+-]+$/.test(p) ? p : windows ? `"${p}"` : `'${p.replace(/'/g, "'\\''")}'`)).join(" ");
 }
 
+/**
+ * A Claude Code hook. On Windows Claude Code runs hooks in Git Bash, or in PowerShell when Git Bash
+ * isn't installed, and PowerShell can't run a quoted program path followed by arguments. So there
+ * the hook always runs in PowerShell, with `&` in front (agent_connect.py does the same).
+ */
+function claudeHook(parts: string[], windows: boolean): { type: string; command: string; shell?: string } {
+  if (!windows) return { type: "command", command: shell(parts, false) };
+  const quote = (p: string) => `'${p.replace(/'/g, "''")}'`;
+  const [program, ...rest] = parts;
+  return { type: "command", command: `& ${[quote(program), ...rest.map((p) => (/^[\w./:=@+-]+$/.test(p) ? p : quote(p)))].join(" ")}`, shell: "powershell" };
+}
+
 export interface Snippet { label: string; language: string; text: string }
 
 export function snippetsFor(agent: Agent, launch: AgentLaunch = FLATPAK_LAUNCH): { setup: Snippet[]; verify: Snippet[]; sources: { label: string; url: string }[] } {
@@ -47,10 +59,9 @@ export function snippetsFor(agent: Agent, launch: AgentLaunch = FLATPAK_LAUNCH):
   // The command an agent runs to start Project Moah's local MCP server.
   const command = [...launch.command, "--agent", agent];
   // Prints the session brief (rules and the unfinished task) for the folder Claude Code opened.
-  // Claude Code runs hooks through a shell and has no "args" field. On Windows that shell is cmd.exe
-  // or Git Bash, which spell "$VAR" differently, so there the brief reads CLAUDE_PROJECT_DIR itself.
+  // On Windows the brief reads CLAUDE_PROJECT_DIR itself.
   const hook = windows
-    ? { type: "command", command: shell([...launch.command, "--brief"], windows), timeout: 20 }
+    ? { ...claudeHook([...launch.command, "--brief"], windows), timeout: 20 }
     : { type: "command", command: `${shell([...launch.command, "--brief", "--cwd"], windows)} "$CLAUDE_PROJECT_DIR"`, timeout: 20 };
   // The hooks that keep the chat and Review in step (what Connect writes, agent_connect.py): a
   // question the turn ends on goes to Review (stop), the person's reply settles it (prompt), the chat
@@ -59,15 +70,16 @@ export function snippetsFor(agent: Agent, launch: AgentLaunch = FLATPAK_LAUNCH):
   // background with async, or with asyncRewake, which also wakes the chat when the hook exits 2.
   // Codex waits for every hook, so its hooks have neither.
   const line = (hook: string, ...flags: string[]) => shell([...command, "--hook", hook, ...flags], windows);
+  const claude = (hook: string, ...flags: string[]) => claudeHook([...command, "--hook", hook, ...flags], windows);
   const matcher = "mcp__project[-_](moah|brain)__brain_.*";
   const turnHooks = agent === "claude"
     ? {
         Stop: [{ hooks: [
-          { type: "command", command: line("stop", "--settle"), async: true, timeout: 60 },
-          { type: "command", command: line("wait"), asyncRewake: true, timeout: 86400 },
+          { ...claude("stop", "--settle"), async: true, timeout: 60 },
+          { ...claude("wait"), asyncRewake: true, timeout: 86400 },
         ] }],
-        UserPromptSubmit: [{ hooks: [{ type: "command", command: line("prompt", "--deliver"), asyncRewake: true, timeout: 60 }] }],
-        PostToolUse: [{ matcher, hooks: [{ type: "command", command: line("tool"), async: true, timeout: 30 }] }],
+        UserPromptSubmit: [{ hooks: [{ ...claude("prompt", "--deliver"), asyncRewake: true, timeout: 60 }] }],
+        PostToolUse: [{ matcher, hooks: [{ ...claude("tool"), async: true, timeout: 30 }] }],
       }
     : {
         Stop: [{ hooks: [{ type: "command", command: line("stop"), timeout: 15 }] }],
